@@ -1,0 +1,192 @@
+<!DOCTYPE html>
+<html lang="nl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="robots" content="noindex">
+  <meta name="theme-color" content="#00314A">
+  <title>Klassement · Competition Pack</title>
+  <!--
+    Publiek klassement van één evenement (US-8.5). De QR-code in de app opent deze pagina met ?t=<geheime code>.
+    De pagina haalt het klassement elke 15 seconden op bij de Edge Function public-ranking.
+    Eén bestand zonder build; te hosten als statische pagina (bv. GitHub Pages).
+  -->
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Barlow:wght@400;600&family=Barlow+Condensed:wght@700;800&display=swap" rel="stylesheet">
+  <style>
+    :root {
+      --navy: #00314A; --card: #0F4A66; --line: #1C5A78; --text: #FFFFFF; --muted: #A9C4D3;
+      --yellow: #F5BD1F; --gold: #F5BD1F; --silver: #CFD8DC; --bronze: #C17A3A;
+    }
+    * { box-sizing: border-box; }
+    html, body { margin: 0; background: var(--navy); color: var(--text); }
+    body {
+      font-family: Barlow, system-ui, sans-serif; font-size: 17px; line-height: 1.4;
+      padding: max(16px, env(safe-area-inset-top)) 16px max(24px, env(safe-area-inset-bottom));
+      max-width: 640px; margin: 0 auto;
+    }
+    h1, h2, .tab, .score, .place {
+      font-family: "Barlow Condensed", Barlow, system-ui, sans-serif; text-transform: uppercase; letter-spacing: .01em;
+    }
+    h1 { font-size: 34px; line-height: 1.05; margin: 8px 0 4px; font-weight: 800; }
+    .meta { color: var(--muted); margin: 0 0 16px; }
+    .status { display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: 15px; margin-bottom: 16px; }
+    .dot { width: 9px; height: 9px; border-radius: 50%; background: #43A047; flex: none; }
+    .dot.stale { background: #E53935; }
+    .tabs { display: flex; background: var(--card); border-radius: 999px; padding: 5px; margin-bottom: 12px; }
+    .tab {
+      flex: 1; border: 0; background: transparent; color: var(--text); font-size: 20px; font-weight: 700;
+      padding: 10px 8px; border-radius: 999px; cursor: pointer;
+    }
+    .tab[aria-selected="true"] { background: var(--yellow); color: var(--navy); }
+    .pools { display: flex; gap: 8px; overflow-x: auto; margin-bottom: 16px; padding-bottom: 2px; }
+    .pool {
+      border: 1px solid var(--line); background: transparent; color: var(--text); font: 600 15px Barlow, sans-serif;
+      padding: 8px 14px; border-radius: 999px; white-space: nowrap; cursor: pointer;
+    }
+    .pool[aria-pressed="true"] { background: var(--text); color: var(--navy); border-color: var(--text); }
+    .progress { background: var(--card); border-radius: 20px; padding: 14px 18px; margin-bottom: 12px; }
+    .bar { height: 6px; background: var(--line); border-radius: 3px; margin-top: 10px; overflow: hidden; }
+    .bar > span { display: block; height: 100%; background: var(--yellow); }
+    ol { list-style: none; margin: 0; padding: 0; display: grid; gap: 10px; }
+    li { display: flex; align-items: center; gap: 14px; background: var(--card); border-radius: 20px; padding: 14px 18px; }
+    li.top1 { outline: 3px solid var(--yellow); }
+    .place {
+      width: 40px; height: 40px; border-radius: 50%; display: grid; place-items: center; flex: none;
+      background: var(--line); font-size: 22px; font-weight: 800;
+    }
+    .p1 .place { background: var(--gold); color: var(--navy); }
+    .p2 .place { background: var(--silver); color: var(--navy); }
+    .p3 .place { background: var(--bronze); color: var(--navy); }
+    .swatch { width: 14px; height: 14px; border-radius: 50%; flex: none; }
+    .who { flex: 1; min-width: 0; }
+    .name { font-weight: 600; font-size: 19px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .sub { color: var(--muted); font-size: 14px; }
+    .score { font-size: 28px; font-weight: 800; font-variant-numeric: tabular-nums; }
+    .message { background: var(--card); border-radius: 20px; padding: 24px; text-align: center; }
+    footer { color: var(--muted); font-size: 13px; text-align: center; margin-top: 24px; }
+  </style>
+</head>
+<body>
+  <main id="app" aria-live="polite">
+    <p class="message">Klassement laden…</p>
+  </main>
+  <footer>Competition Pack · alleen-lezen · wordt vanzelf bijgewerkt</footer>
+
+  <script>
+    // Adres van de Edge Function. Bij een ander Supabase-project pas je enkel dit aan.
+    const API = "https://iifshmmcajltmasboqya.supabase.co/functions/v1/public-ranking";
+    const REFRESH_MS = 15000;
+    const COLORS = {
+      RED: "#E53935", ORANGE: "#FB8C00", YELLOW: "#FDD835", GREEN: "#43A047",
+      TEAL: "#00ACC1", BLUE: "#1E88E5", PURPLE: "#8E24AA", PINK: "#D81B60",
+    };
+
+    const token = new URLSearchParams(location.search).get("t") ?? "";
+    const app = document.getElementById("app");
+    const state = { data: null, view: "teams", pool: -1, lastOk: null, error: null };
+    const number = new Intl.NumberFormat("nl-BE");
+
+    // Alle tekst uit de database gaat via textContent of escape(): nooit als HTML
+    const escape = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+
+    function when(event) {
+      const options = { timeZone: event.timeZone, weekday: "long", day: "numeric", month: "long" };
+      const time = { timeZone: event.timeZone, hour: "2-digit", minute: "2-digit" };
+      const start = new Date(event.startsAt);
+      let text = `${start.toLocaleDateString("nl-BE", options)} · ${start.toLocaleTimeString("nl-BE", time)}`;
+      if (event.endsAt) text += ` – ${new Date(event.endsAt).toLocaleTimeString("nl-BE", time)}`;
+      return text;
+    }
+
+    function row(item, kind) {
+      const value = kind === "teams" ? item.score : item.total;
+      // Zonder punten staat iedereen gelijk op plaats 1: dan nog geen podiumkleuren
+      const top = item.place <= 3 && value > 0 ? ` p${item.place}` : "";
+      const sub = kind === "teams"
+        ? `${item.players} spelers${item.bonus ? ` · +${number.format(item.bonus)} bonus` : ""}`
+        : `${escape(item.team)} · ${item.played} attracties`;
+      return `<li class="${item.place === 1 && value > 0 ? "top1" : ""}${top}">
+        <span class="place" aria-label="Plaats ${item.place}">${item.place}</span>
+        <span class="swatch" style="background:${COLORS[item.color] ?? "#888"}" aria-hidden="true"></span>
+        <span class="who"><div class="name">${escape(item.name)}</div><div class="sub">${sub}</div></span>
+        <span class="score">${number.format(value)}</span>
+      </li>`;
+    }
+
+    function render() {
+      if (!state.data) {
+        app.innerHTML = `<p class="message">${escape(state.error ?? "Klassement laden…")}</p>`;
+        return;
+      }
+      const d = state.data;
+      const ranking = state.pool >= 0 ? d.pools[state.pool] : d.overall;
+      const list = state.view === "teams" ? ranking.teams : ranking.players;
+      const pct = ranking.scoresExpected ? Math.round((ranking.scoresEntered / ranking.scoresExpected) * 100) : 0;
+      const stale = state.error !== null;
+      const updated = state.lastOk?.toLocaleTimeString("nl-BE", { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+
+      app.innerHTML = `
+        <h1>${escape(d.event.name)}</h1>
+        <p class="meta">${escape(when(d.event))}${d.event.closed ? " · afgelopen" : ""}</p>
+        <div class="status"><span class="dot${stale ? " stale" : ""}"></span>
+          ${stale ? "Geen verbinding, laatst bijgewerkt om " + updated : "Live · bijgewerkt om " + updated}</div>
+        <div class="tabs" role="tablist">
+          <button class="tab" role="tab" data-view="teams" aria-selected="${state.view === "teams"}">Teams</button>
+          <button class="tab" role="tab" data-view="players" aria-selected="${state.view === "players"}">Spelers</button>
+        </div>
+        ${d.pools.length ? `<div class="pools">
+          <button class="pool" data-pool="-1" aria-pressed="${state.pool === -1}">Overall</button>
+          ${d.pools.map((p, i) => `<button class="pool" data-pool="${i}" aria-pressed="${state.pool === i}">${escape(p.name)}</button>`).join("")}
+        </div>` : ""}
+        <div class="progress">${ranking.scoresEntered === ranking.scoresExpected && ranking.scoresExpected > 0
+          ? "Alle scores zijn ingevuld."
+          : `${ranking.scoresEntered} van ${ranking.scoresExpected} scores ingevuld.`}
+          <div class="bar"><span style="width:${pct}%"></span></div></div>
+        ${list.length ? `<ol>${list.map((item) => row(item, state.view)).join("")}</ol>`
+          : `<p class="message">Nog geen ${state.view === "teams" ? "teams" : "spelers"}.</p>`}`;
+    }
+
+    app.addEventListener("click", (e) => {
+      const tab = e.target.closest("[data-view]");
+      const pool = e.target.closest("[data-pool]");
+      if (tab) state.view = tab.dataset.view;
+      if (pool) state.pool = Number(pool.dataset.pool);
+      if (tab || pool) render();
+    });
+
+    async function load() {
+      try {
+        const response = await fetch(`${API}?t=${encodeURIComponent(token)}`, { cache: "no-store" });
+        if (response.status === 404) {
+          state.data = null;
+          state.error = "Deze link is niet (meer) geldig. Scan de QR-code opnieuw.";
+          render();
+          return false; // niet blijven proberen
+        }
+        if (!response.ok) throw new Error(String(response.status));
+        state.data = await response.json();
+        if (state.pool >= state.data.pools.length) state.pool = -1;
+        state.lastOk = new Date();
+        state.error = null;
+      } catch {
+        state.error = "Klassement kon niet geladen worden. We proberen het zo opnieuw.";
+      }
+      render();
+      return true;
+    }
+
+    (async () => {
+      if (!/^[0-9a-f]{32}$/.test(token)) {
+        state.error = "Deze link is onvolledig. Scan de QR-code opnieuw.";
+        render();
+        return;
+      }
+      if (!(await load())) return;
+      setInterval(() => { if (!document.hidden) load(); }, REFRESH_MS);
+      document.addEventListener("visibilitychange", () => { if (!document.hidden) load(); });
+    })();
+  </script>
+</body>
+</html>
